@@ -4,6 +4,7 @@ import dagre, { type EdgeLabel, type GraphLabel, type NodeLabel } from '@dagrejs
 import type { FileDiffMetadata } from '@pierre/diffs';
 import { api } from '../api';
 import type { DepsResult } from '../types';
+import { countChanges } from './DiffFileCard';
 
 // サーバー側の上限（MAX_DEPS_FILES）と合わせる
 const MAX_FILES = 500;
@@ -15,6 +16,8 @@ const MAX_FIT_SCALE = 1.25;
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 4;
 const ZOOM_STEP = 1.25;
+// 概要パネルに列挙する変更箇所（ハンク）の上限
+const MAX_DETAIL_HUNKS = 12;
 
 type NodeKind = 'add' | 'delete' | 'modify' | 'rename' | 'related';
 
@@ -27,6 +30,15 @@ const KIND_LABEL: Record<NodeKind, string> = {
 };
 
 const LEGEND_KINDS: NodeKind[] = ['add', 'modify', 'delete', 'rename', 'related'];
+
+// 概要パネルのバッジ。diff カードのヘッダーと同じ表記・クラスを使う
+const TYPE_BADGE: Record<string, { label: string; className: string }> = {
+  new: { label: '追加', className: 'badge-add' },
+  deleted: { label: '削除', className: 'badge-delete' },
+  change: { label: '変更', className: 'badge-modify' },
+  'rename-pure': { label: '移動', className: 'badge-rename' },
+  'rename-changed': { label: '移動+変更', className: 'badge-rename' },
+};
 
 interface Props {
   // 依存関係を解決する ref（WORKING / ブランチ名 / コミット SHA）
@@ -41,6 +53,12 @@ interface Props {
 interface ChangedFile {
   kind: NodeKind;
   index: number;
+  file: FileDiffMetadata;
+}
+
+interface LineStats {
+  additions: number;
+  deletions: number;
 }
 
 interface LayoutNode {
@@ -50,6 +68,8 @@ interface LayoutNode {
   exists: boolean;
   base: string;
   dir: string;
+  // 変更ファイルの増減行数。変更されていない関連ファイルや、行の増減が無い移動は null
+  stats: LineStats | null;
   x: number;
   y: number;
   width: number;
@@ -103,9 +123,15 @@ function shortenDir(dir: string): string {
   return dir.length > MAX_DIR_CHARS ? `…${dir.slice(dir.length - MAX_DIR_CHARS + 1)}` : dir;
 }
 
-// ラベルの文字数から等幅フォント想定で幅を見積もる（ベース名 12px、ディレクトリ 10px）
-function nodeWidth(base: string, dir: string): number {
-  return Math.max(64, Math.ceil(Math.max(base.length * 7.4, dir.length * 5.6) + 28));
+function statsText(stats: LineStats | null): string {
+  return stats ? `+${stats.additions} −${stats.deletions}` : '';
+}
+
+// ラベルの文字数から等幅フォント想定で幅を見積もる（ベース名 12px、増減行数 11px、ディレクトリ 10px）。
+// 増減行数は tspan の dx（8 + 5）で間隔を空けるため、その分も加える
+function nodeWidth(base: string, dir: string, stats: LineStats | null): number {
+  const statsWidth = stats ? statsText(stats).length * 6.8 + 16 : 0;
+  return Math.max(64, Math.ceil(Math.max(base.length * 7.6 + statsWidth, dir.length * 5.6) + 22));
 }
 
 // dagre が返す経由点をなめらかな曲線にする。2 点なら S 字、3 点以上は中点を通る 2 次ベジェでつなぐ
@@ -139,12 +165,16 @@ function buildLayout(
   // import 元が左、import 先が右
   g.setGraph({ rankdir: 'LR', nodesep: 14, ranksep: 60, marginx: 16, marginy: 16 });
   g.setDefaultEdgeLabel(() => ({}));
-  const labels = new Map<string, { base: string; dir: string }>();
+  const labels = new Map<string, { base: string; dir: string; stats: LineStats | null }>();
   for (const n of visible) {
     const { base, dir } = splitPath(n.path);
-    const label = { base, dir: shortenDir(dir) };
+    const info = changed.get(n.path);
+    const counted = info ? countChanges(info.file) : null;
+    // 行の増減が無い移動は増減行数を出さない（色で移動と分かる）
+    const stats = counted && counted.additions + counted.deletions > 0 ? counted : null;
+    const label = { base, dir: shortenDir(dir), stats };
     labels.set(n.path, label);
-    g.setNode(n.path, { width: nodeWidth(label.base, label.dir), height: NODE_HEIGHT });
+    g.setNode(n.path, { width: nodeWidth(label.base, label.dir, stats), height: NODE_HEIGHT });
   }
   for (const e of edges) g.setEdge(e.from, e.to);
   dagre.layout(g);
@@ -152,7 +182,7 @@ function buildLayout(
   const nodes: LayoutNode[] = visible.map((n) => {
     const pos = g.node(n.path);
     const info = changed.get(n.path);
-    const label = labels.get(n.path) ?? { base: n.path, dir: '' };
+    const label = labels.get(n.path) ?? { base: n.path, dir: '', stats: null };
     return {
       id: n.path,
       kind: info?.kind ?? 'related',
@@ -160,6 +190,7 @@ function buildLayout(
       exists: n.exists,
       base: label.base,
       dir: label.dir,
+      stats: label.stats,
       x: pos.x ?? 0,
       y: pos.y ?? 0,
       width: pos.width,
@@ -202,6 +233,8 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
   const [error, setError] = useState<string | null>(null);
   const [showRelated, setShowRelated] = useState(true);
   const [hovered, setHovered] = useState<string | null>(null);
+  // クリックで固定した概要パネルの対象ノード
+  const [selected, setSelected] = useState<string | null>(null);
   // 画面全体に広げて表示する（Esc で戻す）
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
@@ -216,7 +249,7 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
   const changed = useMemo(
     () =>
       new Map<string, ChangedFile>(
-        files.map((f, index) => [f.name, { kind: kindOf(f.type), index }]),
+        files.map((f, index) => [f.name, { kind: kindOf(f.type), index, file: f }]),
       ),
     [files],
   );
@@ -247,11 +280,11 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
 
   // --- 表示領域のサイズとズーム・パン（viewBox の操作） ---
 
-  const canvasRef = useRef<HTMLDivElement>(null);
+  const graphRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
-    const el = canvasRef.current;
+    const el = graphRef.current;
     if (!el) return;
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
@@ -362,13 +395,22 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
     return { nodes, edges };
   }, [hovered, layout]);
 
-  const onNodeClick = (node: LayoutNode) => {
+  const jumpToNode = (node: LayoutNode) => {
     if (node.index !== null) {
       onSelectChangedFile(node.index);
     } else if (node.exists) {
       onOpenFile?.(node.id);
     }
   };
+
+  const onNodeClick = (node: LayoutNode) => {
+    setSelected(node.id);
+    jumpToNode(node);
+  };
+
+  // 概要パネルの対象: ホバー中のノードを優先し、無ければクリックで固定したノード
+  const detailId = hovered ?? selected;
+  const detailNode = layout?.nodes.find((n) => n.id === detailId) ?? null;
 
   const unresolvedTitle = result?.unresolved
     .map((u) => `${u.from}: ${u.specifier}`)
@@ -428,121 +470,339 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
           </button>
         </div>
       </div>
-      <div className="dep-canvas" ref={canvasRef}>
-        {error ? (
-          <div className="empty-state error">{error}</div>
-        ) : result === null ? (
-          <div className="empty-state">依存関係を解析中…</div>
-        ) : layout === null || vb === null ? (
-          <div className="empty-state">
-            依存関係を検出できませんでした（対応言語: TypeScript / JavaScript）
-          </div>
-        ) : (
-          <svg
-            ref={svgRef}
-            className={`dep-svg${dragging ? ' dragging' : ''}`}
-            viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
-            preserveAspectRatio="xMidYMid meet"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            onMouseLeave={() => setHovered(null)}
-          >
-            <defs>
-              <marker
-                id="dep-arrow"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="8"
-                markerHeight="8"
-                markerUnits="userSpaceOnUse"
-                orient="auto"
-              >
-                <path className="dep-arrow" d="M0,0 L10,5 L0,10 Z" />
-              </marker>
-              <marker
-                id="dep-arrow-deleted"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="8"
-                markerHeight="8"
-                markerUnits="userSpaceOnUse"
-                orient="auto"
-              >
-                <path className="dep-arrow dep-arrow-deleted" d="M0,0 L10,5 L0,10 Z" />
-              </marker>
-            </defs>
-            <g>
-              {layout.edges.map((e) => (
-                <g
-                  key={e.id}
-                  className={[
-                    'dep-edge',
-                    e.toDeleted ? 'dep-edge-deleted' : '',
-                    highlight && !highlight.edges.has(e.id) ? 'dim' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
+      <div className="dep-canvas">
+        <div className="dep-graph" ref={graphRef}>
+          {error ? (
+            <div className="empty-state error">{error}</div>
+          ) : result === null ? (
+            <div className="empty-state">依存関係を解析中…</div>
+          ) : layout === null || vb === null ? (
+            <div className="empty-state">
+              依存関係を検出できませんでした（対応言語: TypeScript / JavaScript）
+            </div>
+          ) : (
+            <svg
+              ref={svgRef}
+              className={`dep-svg${dragging ? ' dragging' : ''}`}
+              viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+              preserveAspectRatio="xMidYMid meet"
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onMouseLeave={() => setHovered(null)}
+            >
+              <defs>
+                <marker
+                  id="dep-arrow"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="8"
+                  markerHeight="8"
+                  markerUnits="userSpaceOnUse"
+                  orient="auto"
                 >
-                  <title>
-                    {e.toDeleted
-                      ? `削除されたファイルを参照しています: ${e.from} → ${e.to}`
-                      : `${e.from} → ${e.to}`}
-                  </title>
-                  <path
-                    d={e.d}
-                    markerEnd={`url(#${e.toDeleted ? 'dep-arrow-deleted' : 'dep-arrow'})`}
-                  />
-                </g>
-              ))}
-            </g>
-            <g>
-              {layout.nodes.map((n) => {
-                const clickable = n.index !== null || (n.exists && onOpenFile !== undefined);
-                return (
+                  <path className="dep-arrow" d="M0,0 L10,5 L0,10 Z" />
+                </marker>
+                <marker
+                  id="dep-arrow-deleted"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="8"
+                  markerHeight="8"
+                  markerUnits="userSpaceOnUse"
+                  orient="auto"
+                >
+                  <path className="dep-arrow dep-arrow-deleted" d="M0,0 L10,5 L0,10 Z" />
+                </marker>
+              </defs>
+              <g>
+                {layout.edges.map((e) => (
                   <g
-                    key={n.id}
+                    key={e.id}
                     className={[
-                      'dep-node',
-                      `dep-kind-${n.kind}`,
-                      n.index !== null ? 'dep-node-changed' : '',
-                      clickable ? 'clickable' : '',
-                      highlight && !highlight.nodes.has(n.id) ? 'dim' : '',
+                      'dep-edge',
+                      e.toDeleted ? 'dep-edge-deleted' : '',
+                      highlight && !highlight.edges.has(e.id) ? 'dim' : '',
                     ]
                       .filter(Boolean)
                       .join(' ')}
-                    transform={`translate(${n.x - n.width / 2},${n.y - n.height / 2})`}
-                    // ノード上から背景ドラッグを始めない
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => onNodeClick(n)}
-                    onMouseEnter={() => setHovered(n.id)}
-                    onMouseLeave={() => setHovered(null)}
                   >
-                    <title>{n.id}</title>
-                    <rect width={n.width} height={n.height} rx={6} ry={6} />
-                    <text
-                      className="dep-node-base"
-                      x={n.width / 2}
-                      y={n.dir ? 16 : n.height / 2 + 4}
-                      textAnchor="middle"
-                    >
-                      {n.base}
-                    </text>
-                    {n.dir && (
-                      <text className="dep-node-dir" x={n.width / 2} y={30} textAnchor="middle">
-                        {n.dir}
-                      </text>
-                    )}
+                    <title>
+                      {e.toDeleted
+                        ? `削除されたファイルを参照しています: ${e.from} → ${e.to}`
+                        : `${e.from} → ${e.to}`}
+                    </title>
+                    <path
+                      d={e.d}
+                      markerEnd={`url(#${e.toDeleted ? 'dep-arrow-deleted' : 'dep-arrow'})`}
+                    />
                   </g>
-                );
-              })}
-            </g>
-          </svg>
+                ))}
+              </g>
+              <g>
+                {layout.nodes.map((n) => {
+                  const clickable = n.index !== null || (n.exists && onOpenFile !== undefined);
+                  const titleStats = n.stats ? ` ${statsText(n.stats)}` : '';
+                  return (
+                    <g
+                      key={n.id}
+                      className={[
+                        'dep-node',
+                        `dep-kind-${n.kind}`,
+                        n.index !== null ? 'dep-node-changed' : '',
+                        n.id === selected ? 'dep-node-selected' : '',
+                        clickable ? 'clickable' : '',
+                        highlight && !highlight.nodes.has(n.id) ? 'dim' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      transform={`translate(${n.x - n.width / 2},${n.y - n.height / 2})`}
+                      // ノード上から背景ドラッグを始めない
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => onNodeClick(n)}
+                      onMouseEnter={() => setHovered(n.id)}
+                      onMouseLeave={() => setHovered(null)}
+                    >
+                      <title>{`${n.id}\n${KIND_LABEL[n.kind]}${titleStats}`}</title>
+                      <rect width={n.width} height={n.height} rx={6} ry={6} />
+                      <text x={10} y={n.dir ? 16 : n.height / 2 + 4}>
+                        <tspan className="dep-node-base">{n.base}</tspan>
+                        {n.stats && (
+                          <>
+                            <tspan className="dep-node-stat-add" dx={8}>
+                              +{n.stats.additions}
+                            </tspan>
+                            <tspan className="dep-node-stat-del" dx={5}>
+                              −{n.stats.deletions}
+                            </tspan>
+                          </>
+                        )}
+                      </text>
+                      {n.dir && (
+                        <text className="dep-node-dir" x={10} y={30}>
+                          {n.dir}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+            </svg>
+          )}
+        </div>
+        {layout && (
+          <aside className="dep-detail">
+            {detailNode ? (
+              <NodeDetail
+                node={detailNode}
+                changed={changed.get(detailNode.id) ?? null}
+                layout={layout}
+                onSelect={setSelected}
+                onJump={jumpToNode}
+                canOpenFile={onOpenFile !== undefined}
+              />
+            ) : (
+              <GraphOverview layout={layout} changed={changed} onSelect={setSelected} />
+            )}
+          </aside>
         )}
       </div>
+    </div>
+  );
+}
+
+// ---------- 概要パネル ----------
+
+function NodeDetail({
+  node,
+  changed,
+  layout,
+  onSelect,
+  onJump,
+  canOpenFile,
+}: {
+  node: LayoutNode;
+  changed: ChangedFile | null;
+  layout: GraphLayout;
+  onSelect: (id: string) => void;
+  onJump: (node: LayoutNode) => void;
+  canOpenFile: boolean;
+}) {
+  const nodeById = new Map(layout.nodes.map((n) => [n.id, n]));
+  const imports = layout.edges.filter((e) => e.from === node.id).map((e) => nodeById.get(e.to));
+  const importedBy = layout.edges.filter((e) => e.to === node.id).map((e) => nodeById.get(e.from));
+  const file = changed?.file ?? null;
+  const badge = file ? (TYPE_BADGE[file.type] ?? TYPE_BADGE.change) : null;
+  const stats = file ? countChanges(file) : null;
+  const renamed = file && file.prevName && file.prevName !== file.name ? file.prevName : null;
+  const hunks = file?.hunks ?? [];
+
+  return (
+    <div className="dep-detail-body">
+      <div className="dep-detail-header">
+        {badge ? (
+          <span className={`badge ${badge.className}`}>{badge.label}</span>
+        ) : (
+          <span className="badge dep-badge-related">関連ファイル</span>
+        )}
+        {changed ? (
+          <button className="btn btn-small" onClick={() => onJump(node)}>
+            diff を開く
+          </button>
+        ) : (
+          node.exists &&
+          canOpenFile && (
+            <button className="btn btn-small" onClick={() => onJump(node)}>
+              ファイルを開く
+            </button>
+          )
+        )}
+      </div>
+      <div className="dep-detail-path">
+        {renamed && <span className="muted">{renamed} → </span>}
+        {node.id}
+      </div>
+      {stats ? (
+        <div className="dep-detail-stats">
+          <span className="stat-add">+{stats.additions}</span>
+          <span className="stat-del">−{stats.deletions}</span>
+          <span className="muted">{hunks.length} ハンク</span>
+        </div>
+      ) : (
+        <div className="muted">{node.exists ? 'この diff では変更されていません' : 'ref 上に存在しません'}</div>
+      )}
+      {hunks.length > 0 && (
+        <>
+          <h4>変更箇所</h4>
+          <ul className="dep-detail-list">
+            {hunks.slice(0, MAX_DETAIL_HUNKS).map((h, i) => {
+              // 削除ファイルは新しい側の行が無いので、変更前の行番号で示す
+              const start = file?.type === 'deleted' ? h.deletionStart : h.additionStart;
+              const count = file?.type === 'deleted' ? h.deletionCount : h.additionCount;
+              const end = Math.max(start, start + count - 1);
+              return (
+                <li key={i}>
+                  <code className="dep-detail-lines">
+                    L{start}
+                    {end !== start && `–${end}`}
+                  </code>
+                  <span className="dep-detail-stat">
+                    <span className="stat-add">+{h.additionLines}</span>
+                    <span className="stat-del">−{h.deletionLines}</span>
+                  </span>
+                  {h.hunkContext && (
+                    <span className="dep-detail-context" title={h.hunkContext}>
+                      {h.hunkContext}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {hunks.length > MAX_DETAIL_HUNKS && (
+            <div className="muted">ほか {hunks.length - MAX_DETAIL_HUNKS} 件</div>
+          )}
+        </>
+      )}
+      <NodeList title="import 先" nodes={imports} onSelect={onSelect} />
+      <NodeList title="import 元" nodes={importedBy} onSelect={onSelect} />
+    </div>
+  );
+}
+
+// グラフ内の隣接ノードの一覧。クリックでそのノードの概要に切り替える
+function NodeList({
+  title,
+  nodes,
+  onSelect,
+}: {
+  title: string;
+  nodes: (LayoutNode | undefined)[];
+  onSelect: (id: string) => void;
+}) {
+  const items = nodes.filter((n): n is LayoutNode => n !== undefined);
+  return (
+    <>
+      <h4>
+        {title} <span className="muted">{items.length}</span>
+      </h4>
+      {items.length === 0 ? (
+        <div className="muted">なし（グラフ内）</div>
+      ) : (
+        <ul className="dep-detail-list">
+          {items.map((n) => (
+            <li key={n.id} className={`dep-kind-${n.kind}`}>
+              <span className="dep-legend-swatch" />
+              <button className="link-btn dep-detail-link" onClick={() => onSelect(n.id)} title={n.id}>
+                {n.base}
+              </button>
+              {n.dir && <span className="muted dep-detail-dir">{n.dir}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+// ノードが選ばれていないときの全体概要
+function GraphOverview({
+  layout,
+  changed,
+  onSelect,
+}: {
+  layout: GraphLayout;
+  changed: Map<string, ChangedFile>;
+  onSelect: (id: string) => void;
+}) {
+  const changedNodes = layout.nodes.filter((n) => n.index !== null);
+  const kindCounts = LEGEND_KINDS.filter((k) => k !== 'related').map((kind) => ({
+    kind,
+    count: changedNodes.filter((n) => n.kind === kind).length,
+  }));
+  const totals = changedNodes.reduce(
+    (acc, n) => {
+      const info = changed.get(n.id);
+      const s = info ? countChanges(info.file) : { additions: 0, deletions: 0 };
+      return { additions: acc.additions + s.additions, deletions: acc.deletions + s.deletions };
+    },
+    { additions: 0, deletions: 0 },
+  );
+  return (
+    <div className="dep-detail-body">
+      <div className="muted">ノードにカーソルを合わせるかクリックすると、そのファイルの変更の概要を表示します</div>
+      <h4>変更ファイル</h4>
+      <div className="dep-detail-stats">
+        <span className="stat-add">+{totals.additions}</span>
+        <span className="stat-del">−{totals.deletions}</span>
+        {kindCounts
+          .filter((k) => k.count > 0)
+          .map((k) => (
+            <span key={k.kind} className={`dep-kind-${k.kind} dep-detail-kind`}>
+              <span className="dep-legend-swatch" />
+              {KIND_LABEL[k.kind]} {k.count}
+            </span>
+          ))}
+      </div>
+      <ul className="dep-detail-list">
+        {changedNodes.map((n) => (
+          <li key={n.id} className={`dep-kind-${n.kind}`}>
+            <span className="dep-legend-swatch" />
+            <button className="link-btn dep-detail-link" onClick={() => onSelect(n.id)} title={n.id}>
+              {n.base}
+            </button>
+            {n.stats && (
+              <span className="dep-detail-stat">
+                <span className="stat-add">+{n.stats.additions}</span>
+                <span className="stat-del">−{n.stats.deletions}</span>
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

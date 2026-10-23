@@ -623,8 +623,124 @@ button {
 .dep-canvas {
   flex: 1;
   min-height: 0;
+  display: flex;
+}
+
+.dep-graph {
+  flex: 1;
+  min-width: 0;
   position: relative;
   overflow: hidden;
+}
+
+/* 右側の概要パネル。ホバー / クリックしたノードの変更内容を表示する */
+.dep-detail {
+  width: 300px;
+  flex-shrink: 0;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+
+.dep-detail-body {
+  padding: 10px 12px;
+}
+
+.dep-detail h4 {
+  font-size: 12px;
+  margin: 12px 0 4px;
+  color: var(--fg-muted);
+}
+
+.dep-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.dep-badge-related {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+}
+
+.dep-detail-path {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  word-break: break-all;
+  margin-bottom: 6px;
+}
+
+.dep-detail-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+}
+
+.dep-detail-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', Meiryo, sans-serif;
+}
+
+.dep-detail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.dep-detail-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.dep-detail-list .dep-legend-swatch {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.dep-detail-lines {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.dep-detail-stat {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+}
+
+.dep-detail-context {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dep-detail-link {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dep-detail-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .dep-svg {
@@ -669,6 +785,12 @@ button {
   stroke-width: 2;
 }
 
+/* クリックで概要パネルに固定したノード */
+.dep-node-selected rect {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
 .dep-node.clickable {
   cursor: pointer;
 }
@@ -687,6 +809,16 @@ button {
   fill: var(--fg);
   font-size: 12px;
   font-weight: 600;
+}
+
+.dep-node-stat-add {
+  fill: var(--green);
+  font-size: 11px;
+}
+
+.dep-node-stat-del {
+  fill: var(--red);
+  font-size: 11px;
 }
 
 .dep-node-dir {
