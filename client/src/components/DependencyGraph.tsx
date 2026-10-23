@@ -202,6 +202,16 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
   const [error, setError] = useState<string | null>(null);
   const [showRelated, setShowRelated] = useState(true);
   const [hovered, setHovered] = useState<string | null>(null);
+  // 画面全体に広げて表示する（Esc で戻す）
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!maximized) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMaximized(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [maximized]);
 
   const changed = useMemo(
     () =>
@@ -251,9 +261,13 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
     return () => observer.disconnect();
   }, []);
 
-  // null は「全体表示」（グラフ全体が収まる viewBox）
+  // null は「全体表示」（グラフ全体が収まる viewBox）。グラフや表示領域が変わったら全体表示に戻す。
+  // レイアウトが動くとカーソル下の要素が入れ替わって mouseleave が届かないことがあるため、ホバー状態も戻す
   const [viewBox, setViewBox] = useState<ViewBox | null>(null);
-  useEffect(() => setViewBox(null), [layout]);
+  useEffect(() => {
+    setViewBox(null);
+    setHovered(null);
+  }, [layout, maximized]);
 
   const fitBox = useMemo<ViewBox | null>(() => {
     if (!layout) return null;
@@ -361,7 +375,7 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
     .join('\n');
 
   return (
-    <div className="dep-panel">
+    <div className={`dep-panel${maximized ? ' dep-panel-maximized' : ''}`}>
       <div className="dep-toolbar">
         {layout && (
           <span className="dep-counts">
@@ -406,6 +420,12 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
           <button onClick={() => setViewBox(null)} title="全体表示" disabled={!layout}>
             全体表示
           </button>
+          <button
+            onClick={() => setMaximized((m) => !m)}
+            title={maximized ? '元のサイズに戻す（Esc）' : '画面全体に表示'}
+          >
+            {maximized ? '元に戻す' : '最大化'}
+          </button>
         </div>
       </div>
       <div className="dep-canvas" ref={canvasRef}>
@@ -427,6 +447,7 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
+            onMouseLeave={() => setHovered(null)}
           >
             <defs>
               <marker
