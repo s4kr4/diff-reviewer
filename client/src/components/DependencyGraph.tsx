@@ -4,6 +4,7 @@ import dagre, { type EdgeLabel, type GraphLabel, type NodeLabel } from '@dagrejs
 import type { FileDiffMetadata } from '@pierre/diffs';
 import { api } from '../api';
 import type { DepsResult } from '../types';
+import { formatItem, summarizeFileChange, type ChangeSummary } from '../changeSummary';
 import { countChanges } from './DiffFileCard';
 
 // サーバー側の上限（MAX_DEPS_FILES）と合わせる
@@ -54,6 +55,8 @@ interface ChangedFile {
   kind: NodeKind;
   index: number;
   file: FileDiffMetadata;
+  // 変更内容のルールベース要約
+  summary: ChangeSummary;
 }
 
 interface LineStats {
@@ -249,7 +252,10 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
   const changed = useMemo(
     () =>
       new Map<string, ChangedFile>(
-        files.map((f, index) => [f.name, { kind: kindOf(f.type), index, file: f }]),
+        files.map((f, index) => [
+          f.name,
+          { kind: kindOf(f.type), index, file: f, summary: summarizeFileChange(f) },
+        ]),
       ),
     [files],
   );
@@ -546,6 +552,7 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
                 {layout.nodes.map((n) => {
                   const clickable = n.index !== null || (n.exists && onOpenFile !== undefined);
                   const titleStats = n.stats ? ` ${statsText(n.stats)}` : '';
+                  const headline = changed.get(n.id)?.summary.headline;
                   return (
                     <g
                       key={n.id}
@@ -566,7 +573,9 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
                       onMouseEnter={() => setHovered(n.id)}
                       onMouseLeave={() => setHovered(null)}
                     >
-                      <title>{`${n.id}\n${KIND_LABEL[n.kind]}${titleStats}`}</title>
+                      <title>
+                        {`${n.id}\n${KIND_LABEL[n.kind]}${titleStats}${headline ? `\n${headline}` : ''}`}
+                      </title>
                       <rect width={n.width} height={n.height} rx={6} ry={6} />
                       <text x={10} y={n.dir ? 16 : n.height / 2 + 4}>
                         <tspan className="dep-node-base">{n.base}</tspan>
@@ -673,6 +682,19 @@ function NodeDetail({
         </div>
       ) : (
         <div className="muted">{node.exists ? 'この diff では変更されていません' : 'ref 上に存在しません'}</div>
+      )}
+      {changed && (
+        <>
+          <h4>要約</h4>
+          <div className="dep-detail-headline">{changed.summary.headline}</div>
+          {changed.summary.items.length > 0 && (
+            <ul className="dep-detail-items">
+              {changed.summary.items.map((item) => (
+                <li key={item.label}>{formatItem(item)}</li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
       {hunks.length > 0 && (
         <>
@@ -787,21 +809,37 @@ function GraphOverview({
             </span>
           ))}
       </div>
-      <ul className="dep-detail-list">
-        {changedNodes.map((n) => (
-          <li key={n.id} className={`dep-kind-${n.kind}`}>
-            <span className="dep-legend-swatch" />
-            <button className="link-btn dep-detail-link" onClick={() => onSelect(n.id)} title={n.id}>
-              {n.base}
-            </button>
-            {n.stats && (
-              <span className="dep-detail-stat">
-                <span className="stat-add">+{n.stats.additions}</span>
-                <span className="stat-del">−{n.stats.deletions}</span>
-              </span>
-            )}
-          </li>
-        ))}
+      <ul className="dep-detail-list dep-detail-files">
+        {changedNodes.map((n) => {
+          const headline = changed.get(n.id)?.summary.headline;
+          return (
+            <li key={n.id} className={`dep-kind-${n.kind}`}>
+              <span className="dep-legend-swatch" />
+              <div className="dep-detail-entry">
+                <div className="dep-detail-entry-row">
+                  <button
+                    className="link-btn dep-detail-link"
+                    onClick={() => onSelect(n.id)}
+                    title={n.id}
+                  >
+                    {n.base}
+                  </button>
+                  {n.stats && (
+                    <span className="dep-detail-stat">
+                      <span className="stat-add">+{n.stats.additions}</span>
+                      <span className="stat-del">−{n.stats.deletions}</span>
+                    </span>
+                  )}
+                </div>
+                {headline && (
+                  <div className="dep-detail-headline muted" title={headline}>
+                    {headline}
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

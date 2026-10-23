@@ -743,6 +743,49 @@ button {
   min-width: 0;
 }
 
+/* 要約（箇条書き） */
+.dep-detail-items {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  word-break: break-all;
+}
+
+.dep-detail-items li {
+  padding: 1px 0;
+}
+
+.dep-detail-headline {
+  word-break: break-all;
+}
+
+/* 全体概要の一覧: 名前と増減行数の行の下に 1 行要約を添える */
+.dep-detail-files li {
+  align-items: flex-start;
+}
+
+.dep-detail-files .dep-legend-swatch {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
+.dep-detail-entry {
+  min-width: 0;
+  flex: 1;
+}
+
+.dep-detail-entry-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dep-detail-entry .dep-detail-headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dep-svg {
   display: block;
   width: 100%;
