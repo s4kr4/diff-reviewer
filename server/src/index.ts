@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  assertSafePath,
   assertSafeRef,
   commitDetail,
   compare,
@@ -15,6 +16,7 @@ import {
   workingDiff,
 } from './git.js';
 import { CommentStore } from './comments.js';
+import { analyzeDependencies, createGitDepsSource } from './deps.js';
 import { openInBrowser } from './browser.js';
 
 const usage = 'usage: pnpm start [repo-path] [--port <port>] [--base <ref>] [--open]';
@@ -74,7 +76,8 @@ if (defaultBase !== null) {
 const comments = new CommentStore(path.join(gitDir, 'diff-reviewer-comments.json'));
 
 const app = express();
-app.use(express.json());
+// /api/deps はファイル一覧を JSON ボディで受けるため、既定の 100kb より余裕を持たせる
+app.use(express.json({ limit: '1mb' }));
 
 type Handler = (req: express.Request, res: express.Response) => Promise<void>;
 const wrap =
@@ -147,6 +150,33 @@ app.get(
     const ref = String(req.query.ref || 'WORKING');
     const p = String(req.query.path || '');
     res.json(await fileContent(repo, ref, p));
+  }),
+);
+
+// diff に出てくるファイルの import 依存関係。
+// 読み取り専用だが、ファイル一覧が長くなるため POST の JSON ボディで受ける
+const MAX_DEPS_FILES = 500;
+app.post(
+  '/api/deps',
+  wrap(async (req, res) => {
+    const { ref, files } = req.body ?? {};
+    if (typeof ref !== 'string' || !Array.isArray(files)) {
+      res.status(400).json({ error: 'ref, files は必須です' });
+      return;
+    }
+    if (files.length > MAX_DEPS_FILES) {
+      res.status(400).json({ error: `files は ${MAX_DEPS_FILES} 件以下にしてください` });
+      return;
+    }
+    if (ref !== 'WORKING') assertSafeRef(ref);
+    for (const file of files) {
+      if (typeof file !== 'string') {
+        res.status(400).json({ error: 'files の要素は文字列である必要があります' });
+        return;
+      }
+      assertSafePath(file);
+    }
+    res.json(await analyzeDependencies(createGitDepsSource(repo, ref), files));
   }),
 );
 

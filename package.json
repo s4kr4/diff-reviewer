@@ -7,7 +7,8 @@
     "dev": "concurrently -P -n server,client -c blue,green \"pnpm --filter server dev {@}\" \"pnpm --filter client dev\" --",
     "build": "pnpm --filter client build",
     "start": "pnpm --filter server start",
-    "typecheck": "pnpm --filter server typecheck && pnpm --filter client typecheck"
+    "typecheck": "pnpm --filter server typecheck && pnpm --filter client typecheck",
+    "test": "pnpm --filter server test"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
