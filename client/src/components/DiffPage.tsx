@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { processPatch } from '@pierre/diffs';
 import type { FileDiffMetadata } from '@pierre/diffs';
 import { createHasher } from '../contentHash';
@@ -16,6 +16,7 @@ import {
   type DiffViewType,
   type FileRefs,
 } from './DiffFileCard';
+import { DependencyGraph } from './DependencyGraph';
 
 // ファイル一覧ツリーの葉に載せる情報。index は diff 本体側のアンカー ID と対応する
 interface DiffFileEntry {
@@ -53,6 +54,7 @@ function fileDiffCacheKey(file: FileDiffMetadata): string {
 export function DiffPage({ patch, scope, onOpenFile, emptyMessage, fileRefs }: Props) {
   const [viewType, setViewType] = useState<DiffViewType>('split');
   const [wrap, setWrap] = useState(true);
+  const [showDeps, setShowDeps] = useState(false);
   const commentActions = useComments(scope);
   const collapsedFiles = useCollapsedFiles(scope);
 
@@ -67,6 +69,11 @@ export function DiffPage({ patch, scope, onOpenFile, emptyMessage, fileRefs }: P
       return [];
     }
   }, [patch]);
+
+  // 依存関係グラフのノードから diff 本体へジャンプする（ファイル一覧のアンカーと同じ位置）
+  const scrollToFile = useCallback((index: number) => {
+    document.getElementById(`file-${index}`)?.scrollIntoView({ block: 'start' });
+  }, []);
 
   const tree = useMemo(
     () =>
@@ -120,6 +127,20 @@ export function DiffPage({ patch, scope, onOpenFile, emptyMessage, fileRefs }: P
               Split
             </button>
           </div>
+          <div className="view-toggle">
+            <button
+              className={showDeps ? 'active' : ''}
+              disabled={!fileRefs}
+              title={
+                fileRefs
+                  ? '変更ファイルの import 依存関係をグラフで表示'
+                  : '比較対象の ref が特定できないため、依存関係を表示できません'
+              }
+              onClick={() => setShowDeps((s) => !s)}
+            >
+              依存関係
+            </button>
+          </div>
           <label className="wrap-toggle">
             <input
               type="checkbox"
@@ -130,6 +151,15 @@ export function DiffPage({ patch, scope, onOpenFile, emptyMessage, fileRefs }: P
           </label>
           <span className="hint">行番号をクリックでコメント追加</span>
         </div>
+        {showDeps && fileRefs && (
+          <DependencyGraph
+            // 変更後の側の ref（作業ツリーは WORKING、ブランチ比較は head、履歴はコミット SHA）
+            targetRef={fileRefs.new}
+            files={files}
+            onSelectChangedFile={scrollToFile}
+            onOpenFile={onOpenFile}
+          />
+        )}
         {files.map((file, i) => (
           <DiffFileCard
             key={`${file.prevName ?? ''}:${file.name}`}

@@ -1,4 +1,4 @@
-import type { CommentItem, CommitInfo, RepoInfo } from './types';
+import type { CommentItem, CommitInfo, DepsResult, RepoInfo } from './types';
 
 async function get<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -37,6 +37,8 @@ export const api = {
     get<{ binary: boolean; size: number; content: string }>(
       `/api/file?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`,
     ),
+  // ファイル一覧が長くなるため POST で送る（読み取り専用）
+  deps: (ref: string, files: string[]) => send<DepsResult>('POST', '/api/deps', { ref, files }),
   comments: (scope?: string) =>
     get<{ comments: CommentItem[] }>(
       scope ? `/api/comments?scope=${encodeURIComponent(scope)}` : '/api/comments',

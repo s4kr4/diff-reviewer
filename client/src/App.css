@@ -396,6 +396,11 @@ button {
   color: #fff;
 }
 
+.view-toggle button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .diff-card {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -505,6 +510,186 @@ button {
 /* .btn-small の margin-left: auto はヘッダー内での右寄せ用なので、案内内では無効にする */
 .diff-collapsed-notice .btn-small {
   margin-left: 0;
+}
+
+/* ---------- dependency graph ---------- */
+
+/* 変更種別ごとの配色。ノードと凡例で共有する */
+.dep-kind-related {
+  --dep-fill: var(--bg-subtle);
+  --dep-stroke: var(--border);
+}
+
+.dep-kind-add {
+  --dep-fill: var(--green-subtle);
+  --dep-stroke: var(--green);
+}
+
+.dep-kind-delete {
+  --dep-fill: var(--red-subtle);
+  --dep-stroke: var(--red);
+}
+
+.dep-kind-modify {
+  --dep-fill: var(--attention-subtle);
+  --dep-stroke: var(--attention-fg);
+}
+
+.dep-kind-rename {
+  --dep-fill: var(--done-subtle);
+  --dep-stroke: var(--done-fg);
+}
+
+.dep-panel {
+  display: flex;
+  flex-direction: column;
+  height: 420px;
+  min-height: 160px;
+  /* resize は overflow が visible 以外のときだけ効く */
+  resize: vertical;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 16px;
+  background: var(--bg);
+}
+
+.dep-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  font-size: 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.dep-counts {
+  font-weight: 600;
+}
+
+.dep-unresolved {
+  cursor: help;
+  text-decoration: underline dotted;
+}
+
+.dep-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--fg-muted);
+}
+
+.dep-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dep-legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--dep-fill);
+  border: 1px solid var(--dep-stroke);
+}
+
+.dep-legend-line {
+  width: 18px;
+  border-top: 2px dashed var(--red);
+}
+
+.dep-zoom {
+  margin-left: auto;
+}
+
+.dep-canvas {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.dep-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.dep-svg.dragging {
+  cursor: grabbing;
+}
+
+.dep-edge path {
+  fill: none;
+  stroke: var(--fg-muted);
+  stroke-width: 1.5;
+  pointer-events: stroke;
+}
+
+.dep-edge-deleted path {
+  stroke: var(--red);
+  stroke-dasharray: 6 4;
+}
+
+.dep-arrow {
+  fill: var(--fg-muted);
+}
+
+.dep-arrow-deleted {
+  fill: var(--red);
+}
+
+.dep-node rect {
+  fill: var(--dep-fill);
+  stroke: var(--dep-stroke);
+  stroke-width: 1;
+}
+
+.dep-node-changed rect {
+  stroke-width: 2;
+}
+
+.dep-node.clickable {
+  cursor: pointer;
+}
+
+.dep-node.clickable:hover rect {
+  filter: brightness(0.96);
+}
+
+.dep-node text {
+  font-family: var(--font-mono);
+  pointer-events: none;
+  user-select: none;
+}
+
+.dep-node-base {
+  fill: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dep-node-dir {
+  fill: var(--fg-muted);
+  font-size: 10px;
+}
+
+.dep-node,
+.dep-edge {
+  transition: opacity 0.12s;
+}
+
+.dep-node.dim,
+.dep-edge.dim {
+  opacity: 0.2;
 }
 
 /* ---------- comments ---------- */

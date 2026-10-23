@@ -38,3 +38,22 @@ export interface FileTarget {
   path: string;
   line?: number;
 }
+
+// POST /api/deps のレスポンス。edges の向きは「from が to を import している」
+export interface DepsNode {
+  path: string;
+  // ref 上に存在するか。削除されたファイルは false
+  exists: boolean;
+}
+
+export interface DepsEdge {
+  from: string;
+  to: string;
+}
+
+export interface DepsResult {
+  nodes: DepsNode[];
+  edges: DepsEdge[];
+  // 相対パスやエイリアスとして解決を試みたが見つからなかった import
+  unresolved: { from: string; specifier: string }[];
+}
