@@ -11,7 +11,7 @@
 - **行コメント**: diff の行番号クリックでコメントを追加。対象リポジトリの `.git/diff-reviewer-comments.json` にローカル保存（作業ツリーを汚さない）
 - **スレッド**: コメントに返信できる。エージェント（Claude 等）が API から返信すると投稿者名付きで表示される。コメントタブでもスレッド単位で確認・返信できる
 - **自動更新**: コメントの変更はサーバーから通知され（`GET /api/comments/events`、Server-Sent Events）、API 経由でも JSON の直接編集でもリロード無しで画面に反映される
-- **依存関係グラフ**: diff 画面の「依存関係」ボタンで、変更ファイルとその import 先 / import 元をグラフ表示する（TypeScript / JavaScript）。ノードは変更種別で色分けされ、削除されたファイルへ残っている参照は赤い破線で示される。変更ファイルのノードをクリックすると diff 本体へ、関連ファイルのノードをクリックするとファイルビューへ移動する。ノードには増減行数を表示し、右側の概要パネルに各変更ファイルの要約を一覧する。要約はエージェント（Claude Code 等）が `PUT /api/summaries` で登録したもの（「何の機能が追加・変更・削除されたか」の文章）を優先し、無ければ変更要素の自動抽出（import の追加・削除、関数 / 型 / 変数の追加・削除・変更、React の state や要素の追加、CSS セレクタ、JSON のキー、Markdown の見出し）を表示する。ツールバーの「要約を依頼」で、対象ファイル一覧と登録方法を含む依頼文をコピーしてエージェントに貼り付けられる。ノードにカーソルを合わせる / クリックすると、そのファイルの変更種別・増減行数・要約・変更箇所（ハンクの行範囲と関数名）・グラフ内の import 先 / import 元を表示する。パネルは高さを変えられるほか、「最大化」で画面全体に表示できる（Esc で戻る）。tsconfig の `paths` / `baseUrl` と pnpm workspace のパッケージ名も解決する
+- **依存関係グラフ**: diff 画面の「依存関係」ボタンで、変更ファイルとその import 先 / import 元をグラフ表示する（TypeScript / JavaScript）。ノードは変更種別で色分けされ、削除されたファイルへ残っている参照は赤い破線で示される。変更ファイルのノードをクリックすると diff 本体へ、関連ファイルのノードをクリックするとファイルビューへ移動する。ノードには増減行数を表示し、右側の概要パネルに各変更ファイルの要約を一覧する。要約はエージェント（Claude Code 等）が `PUT /api/summaries` で登録したもの（「何の機能が追加・変更・削除されたか」の文章）を優先し、無ければ変更要素の自動抽出（import の追加・削除、関数 / 型 / 変数の追加・削除・変更、React の state や要素の追加、CSS セレクタ、JSON のキー、Markdown の見出し）を表示する。ツールバーの「要約を依頼」で、対象ファイル一覧と登録方法を含む依頼文をコピーしてエージェントに貼り付けられる。エージェントから起動する場合は、起動直後に `GET /api/summaries/request` で主要なファイルの依頼文を取得して登録できるため、利用者が依頼しなくても要約が揃う（「起動時の自動要約」を参照）。ノードにカーソルを合わせる / クリックすると、そのファイルの変更種別・増減行数・要約・変更箇所（ハンクの行範囲と関数名）・グラフ内の import 先 / import 元を表示する。パネルは高さを変えられるほか、「最大化」で画面全体に表示できる（Esc で戻る）。tsconfig の `paths` / `baseUrl` と pnpm workspace のパッケージ名も解決する
 - Unified / Split 表示切り替え、シンタックスハイライト付き diff
 - ハンク間で折りたたまれた未変更行の展開（GitHub PR と同様の展開ボタン）
 - 変更行数が多いファイル（追加 + 削除が 500 行以上）は既定で diff 本体を省略表示し、「差分を表示」で展開。ファイルごとの開閉状態はブラウザのタブを閉じるまで保持
@@ -88,16 +88,32 @@ diff-reviewer/
 
 ## 変更要約データ
 
-依存関係グラフに表示するファイルごとの変更要約は、対象リポジトリの `<git dir>/diff-reviewer-summaries.json` に保存される。サーバー自身は LLM を呼ばず、エージェント（Claude Code 等）が diff を読んで API で登録する。UI の「要約を依頼」ボタンでコピーできる依頼文には、scope・対象ファイル一覧・差分の確認方法・登録用の `curl` が含まれる。
+依存関係グラフに表示するファイルごとの変更要約は、対象リポジトリの `<git dir>/diff-reviewer-summaries.json` に保存される。サーバー自身は LLM を呼ばず、エージェント（Claude Code 等）が diff を読んで API で登録する。依頼文（scope・対象ファイル一覧・差分の確認方法・登録用の `curl`）はサーバーが `GET /api/summaries/request` で組み立て、UI の「要約を依頼」ボタンはそれをコピーする。
 
 各要約は `scope`（コメントと同じ `working` / `compare:<base>...<head>` / `commit:<sha>`）・`file`・`body`（「追加:」「変更:」「削除:」「移動:」で始まる 1〜4 行の箇条書きを想定）・`author`・`patchHash`（登録時点のそのファイルの diff のハッシュ）を持つ。一覧 API は現在の diff と比べて `stale`（登録後に diff が変わった）を付けて返し、UI では「diff 更新あり」と表示する。
 
 | メソッド | パス | 説明 |
 | --- | --- | --- |
 | GET | `/api/summaries?scope=<scope>` | 一覧（`stale` 付き）。`scope` は省略可 |
+| GET | `/api/summaries/request?scope=<scope>&limit=<n>&all=1&format=text` | 要約の依頼文。`scope` 省略時は起動時の既定 scope。`limit` は主要なファイルの件数（既定 20、`0` で無制限）、`all=1` で登録済み（最新）のファイルも含める、`format=text` で依頼文だけをテキストで返す。JSON では `{ scope, total, pending, targets, omitted, request }`（`request` は対象が無ければ `null`） |
 | PUT | `/api/summaries` | 登録・上書き。`{ scope, author?, summaries: [{ file, body }] }`。同じ `scope` + `file` は置き換える。`author` 省略時は `agent` |
 | DELETE | `/api/summaries?scope=<scope>&file=<path>` | 削除。`file` を省略すると `scope` 全体 |
 | GET | `/api/summaries/events` | 変更通知（Server-Sent Events）。変更のたびに `data: change` を送る |
+
+### 起動時の自動要約
+
+利用者が「要約を依頼」を押さなくても要約が見られるように、サーバーは `GET /api/summaries/request` で「いま要約が必要な主要なファイル」の依頼文を返す（起動ログにも取得コマンドを出す）。エージェント（Claude Code 等）から diff-reviewer を起動する場合は、起動確認の直後にこれを取得し、利用者の操作を待たずに要約を作って `PUT /api/summaries` で登録する。要約の作成は別のサブエージェント等に任せて非同期に進めてよく、数ファイルずつ登録してもその都度画面に反映される。
+
+```sh
+pnpm start /path/to/target-repo --port 8080 --base main            # バックグラウンドで起動
+curl -s "http://localhost:8080/api/summaries/request?format=text"   # 依頼文（対象が無ければその旨の 1 行）
+# → 依頼文に従って各ファイルの要約を作り、PUT /api/summaries で登録する
+```
+
+- `scope` を省略すると起動時の既定 scope になる。`--base` があればそのブランチ比較（`compare:<base>...<現在のブランチ>`）、無ければ main / master / origin/main / origin/master との比較、比較が成り立たない（detached HEAD、base と現在のブランチが同じ）場合は `working`
+- 「主要なファイル」は、ロックファイル（`pnpm-lock.yaml` など）・生成物（`*.snap` / `*.min.js` / `*.min.css` / `*.map`）・バイナリを除き、変更量（増減行数の合計）の多い順に `limit` 件（既定 20）。載せなかった分の件数と、残りを取得する URL（`limit=0`）を依頼文に添える
+- 既定では要約が無い・古くなった（`stale`）ファイルだけを対象にするため、起動のたびに呼んでも、登録済みの要約が最新なら「要約が必要なファイルはありません」と返るだけで済む
+- UI の「要約を依頼」ボタンも同じ API の依頼文（`limit=0`。未登録・古いものが無ければ `all=1` で全件）をコピーする
 
 ## 既知の制限
 

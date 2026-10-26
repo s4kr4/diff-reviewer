@@ -70,3 +70,19 @@ export interface SummaryItem {
   // 登録後に diff が変わった（要約が古い可能性がある）
   stale: boolean;
 }
+
+// GET /api/summaries/request のレスポンス。エージェントに渡す依頼文と、その対象
+export interface SummaryRequest {
+  scope: string;
+  total: number;
+  pending: number;
+  targets: {
+    file: string;
+    additions: number;
+    deletions: number;
+    binary: boolean;
+    status: 'missing' | 'stale' | 'fresh';
+  }[];
+  omitted: number;
+  request: string | null;
+}

@@ -226,49 +226,6 @@ function buildLayout(
   };
 }
 
-// scope に応じた、ファイル単位の差分の確認方法（エージェントへの依頼文に添える）
-function diffCommandHint(scope: string): string {
-  if (scope === 'working') {
-    return '`git diff HEAD -- <file>`（未追跡ファイルは `git diff --no-index /dev/null <file>`）';
-  }
-  if (scope.startsWith('compare:')) {
-    return `\`git diff ${scope.slice('compare:'.length)} -- <file>\``;
-  }
-  if (scope.startsWith('commit:')) {
-    return `\`git show ${scope.slice('commit:'.length)} -- <file>\``;
-  }
-  return '';
-}
-
-// エージェント（Claude Code 等）に貼り付けて、各ファイルの変更要約を API で登録してもらうための依頼文
-export function buildSummaryRequest(scope: string, files: string[], origin: string): string {
-  const example = JSON.stringify({
-    scope,
-    author: 'Claude',
-    summaries: [{ file: '<path>', body: '追加: …\n変更: …' }],
-  });
-  return [
-    'diff-reviewer に表示している差分について、各ファイルの変更内容を要約して登録してください。',
-    '',
-    `scope: \`${scope}\``,
-    `差分の確認方法: ${diffCommandHint(scope)}`,
-    '',
-    '要約の方針:',
-    '- 関数名や変数名の列挙ではなく、「何の機能・振る舞いが追加・変更・削除されたか」を、利用者やコードの動作の観点で書く',
-    '- ファイルごとに 1〜4 行の箇条書き。各行は「追加:」「変更:」「削除:」「移動:」のいずれかで始める',
-    '- diff から判断できないことは推測で書かない',
-    '',
-    `対象ファイル（${files.length} 件）:`,
-    ...files.map((f) => `- ${f}`),
-    '',
-    '登録方法（1 回の PUT に複数ファイルをまとめてよい。author は任意、既定は "agent"）:',
-    `curl -s -X PUT ${origin}/api/summaries -H 'Content-Type: application/json' -d '${example}'`,
-    '',
-    '登録すると diff-reviewer の画面にリロード無しで反映されます。',
-    '',
-  ].join('\n');
-}
-
 // クライアント座標を SVG のユーザー座標へ変換する
 function toUserPoint(svg: SVGSVGElement, clientX: number, clientY: number) {
   const ctm = svg.getScreenCTM();
@@ -287,7 +244,7 @@ export function DependencyGraph({
   const [result, setResult] = useState<DepsResult | null>(null);
   // エージェントが登録した変更要約（ファイルパス → 要約）
   const summaries = useSummaries(scope);
-  const [requestCopied, setRequestCopied] = useState(false);
+  const [requestState, setRequestState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const [error, setError] = useState<string | null>(null);
@@ -487,13 +444,23 @@ export function DependencyGraph({
   });
   const requestTargets = needSummary.length > 0 ? needSummary : changedPaths;
   const freshCount = changedPaths.length - needSummary.length;
+  // 依頼文はサーバーが組み立てる（起動元エージェントが起動時に取得するものと同じ）。
+  // 未登録・古いものが無ければ、登録済みも含めた全件の再依頼にする
   const copySummaryRequest = async () => {
-    await navigator.clipboard.writeText(
-      buildSummaryRequest(scope, requestTargets, window.location.origin),
-    );
-    setRequestCopied(true);
+    try {
+      const { request } = await api.summaryRequest(scope, {
+        all: needSummary.length === 0,
+        limit: 0,
+      });
+      if (!request) throw new Error('要約を依頼するファイルがありません');
+      await navigator.clipboard.writeText(request);
+      setRequestState('copied');
+    } catch (err) {
+      console.error(err);
+      setRequestState('failed');
+    }
     window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setRequestCopied(false), 1500);
+    copyTimer.current = window.setTimeout(() => setRequestState('idle'), 1500);
   };
 
   return (
@@ -529,7 +496,11 @@ export function DependencyGraph({
             `現在 ${freshCount} / ${changedPaths.length} 件が登録済み`
           }
         >
-          {requestCopied ? 'コピーしました' : `要約を依頼（${requestTargets.length} 件）`}
+          {requestState === 'copied'
+            ? 'コピーしました'
+            : requestState === 'failed'
+              ? 'コピーできませんでした'
+              : `要約を依頼（${requestTargets.length} 件）`}
         </button>
         <ul className="dep-legend">
           {LEGEND_KINDS.map((kind) => (

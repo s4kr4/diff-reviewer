@@ -18,7 +18,10 @@ import {
 import { CommentStore } from './comments.js';
 import { analyzeDependencies, createGitDepsSource } from './deps.js';
 import {
+  DEFAULT_REQUEST_LIMIT,
   DEFAULT_SUMMARY_AUTHOR,
+  planSummaryRequest,
+  scopePatch,
   SummaryStore,
   markStale,
   scopePatchHashes,
@@ -210,6 +213,49 @@ function changeEvents(subscribe: (listener: () => void) => () => void): express.
 app.get('/api/comments/events', changeEvents((listener) => comments.subscribe(listener)));
 app.get('/api/summaries/events', changeEvents((listener) => summaries.subscribe(listener)));
 
+// 起動時の既定 scope。--base があればそのブランチ比較、無ければ UI と同じ候補から base を選ぶ。
+// 比較が成り立たない（detached HEAD、base と head が同じ）場合は作業ツリー
+async function defaultScope(): Promise<string> {
+  const info = await repoInfo(repo);
+  const base =
+    defaultBase ??
+    ['main', 'master', 'origin/main', 'origin/master'].find((b) => info.branches.includes(b));
+  if (!base || info.currentBranch === 'HEAD' || info.currentBranch === base) return 'working';
+  return `compare:${base}...${info.currentBranch}`;
+}
+
+// 変更要約の依頼文。起動元のエージェントが起動直後に取得し、ユーザーの依頼を待たずに主要なファイルの要約を登録する。
+// UI の「要約を依頼」ボタンも同じ依頼文を使う。
+//   scope:  省略時は起動時の既定 scope
+//   limit:  依頼するファイル数の上限（変更量の多い順）。0 で無制限。既定 20
+//   all=1:  登録済み（最新）のファイルも含めて依頼する
+//   format=text: 依頼文だけをテキストで返す（curl からそのまま読める）
+app.get(
+  '/api/summaries/request',
+  wrap(async (req, res) => {
+    const scope = req.query.scope ? String(req.query.scope) : await defaultScope();
+    const limit = req.query.limit === undefined ? DEFAULT_REQUEST_LIMIT : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 0) {
+      res.status(400).json({ error: 'limit は 0 以上の整数で指定してください' });
+      return;
+    }
+    const all = req.query.all === '1' || req.query.all === 'true';
+    const plan = planSummaryRequest({
+      scope,
+      patch: await scopePatch(repo, scope),
+      existing: summaries.list(scope),
+      all,
+      limit,
+      origin: `${req.protocol}://${req.get('host')}`,
+    });
+    if (req.query.format === 'text') {
+      res.type('text/plain').send(plan.request ?? `${scope} に要約が必要なファイルはありません\n`);
+      return;
+    }
+    res.json(plan);
+  }),
+);
+
 // ファイルごとの変更要約。エージェントが登録し、UI の依存関係グラフに表示する。
 // 一覧には、登録後に diff が変わったかどうか（stale）を付けて返す
 app.get(
@@ -350,6 +396,9 @@ app.listen(PORT, () => {
   const url = `http://localhost:${PORT}`;
   console.log(`diff-reviewer: repo=${repo}`);
   console.log(`diff-reviewer: ${url}`);
+  console.log(
+    `diff-reviewer: 変更要約の依頼文（エージェント向け）: curl -s "${url}/api/summaries/request?format=text"`,
+  );
   if (!fs.existsSync(clientDist)) {
     console.log('diff-reviewer: client/dist が無いため API のみ提供中（開発時は Vite 側 http://localhost:5173 を開く）');
   }

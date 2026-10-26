@@ -1,4 +1,11 @@
-import type { CommentItem, CommitInfo, DepsResult, RepoInfo, SummaryItem } from './types';
+import type {
+  CommentItem,
+  CommitInfo,
+  DepsResult,
+  RepoInfo,
+  SummaryItem,
+  SummaryRequest,
+} from './types';
 
 async function get<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -41,6 +48,12 @@ export const api = {
   deps: (ref: string, files: string[]) => send<DepsResult>('POST', '/api/deps', { ref, files }),
   summaries: (scope: string) =>
     get<{ summaries: SummaryItem[] }>(`/api/summaries?scope=${encodeURIComponent(scope)}`),
+  // 要約の依頼文。all で登録済みも含めて全件、limit は 0 で無制限
+  summaryRequest: (scope: string, options: { all?: boolean; limit?: number } = {}) =>
+    get<SummaryRequest>(
+      `/api/summaries/request?scope=${encodeURIComponent(scope)}` +
+        `&limit=${options.limit ?? 0}${options.all ? '&all=1' : ''}`,
+    ),
   comments: (scope?: string) =>
     get<{ comments: CommentItem[] }>(
       scope ? `/api/comments?scope=${encodeURIComponent(scope)}` : '/api/comments',
