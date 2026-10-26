@@ -155,6 +155,7 @@ export function DiffPage({ patch, scope, onOpenFile, emptyMessage, fileRefs }: P
           <DependencyGraph
             // 変更後の側の ref（作業ツリーは WORKING、ブランチ比較は head、履歴はコミット SHA）
             targetRef={fileRefs.new}
+            scope={scope}
             files={files}
             onSelectChangedFile={scrollToFile}
             onOpenFile={onOpenFile}

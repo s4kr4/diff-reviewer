@@ -3,8 +3,9 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import dagre, { type EdgeLabel, type GraphLabel, type NodeLabel } from '@dagrejs/dagre';
 import type { FileDiffMetadata } from '@pierre/diffs';
 import { api } from '../api';
-import type { DepsResult } from '../types';
+import type { DepsResult, SummaryItem } from '../types';
 import { formatItem, summarizeFileChange, type ChangeSummary } from '../changeSummary';
+import { useSummaries } from '../useSummaries';
 import { countChanges } from './DiffFileCard';
 
 // サーバー側の上限（MAX_DEPS_FILES）と合わせる
@@ -44,6 +45,8 @@ const TYPE_BADGE: Record<string, { label: string; className: string }> = {
 interface Props {
   // 依存関係を解決する ref（WORKING / ブランチ名 / コミット SHA）
   targetRef: string;
+  // コメント・要約の保存単位（working / compare:<base>...<head> / commit:<sha>）
+  scope: string;
   files: FileDiffMetadata[];
   // 変更ファイルのノードをクリックしたとき。index は files の添字（diff 本体のアンカーと対応）
   onSelectChangedFile: (index: number) => void;
@@ -223,6 +226,49 @@ function buildLayout(
   };
 }
 
+// scope に応じた、ファイル単位の差分の確認方法（エージェントへの依頼文に添える）
+function diffCommandHint(scope: string): string {
+  if (scope === 'working') {
+    return '`git diff HEAD -- <file>`（未追跡ファイルは `git diff --no-index /dev/null <file>`）';
+  }
+  if (scope.startsWith('compare:')) {
+    return `\`git diff ${scope.slice('compare:'.length)} -- <file>\``;
+  }
+  if (scope.startsWith('commit:')) {
+    return `\`git show ${scope.slice('commit:'.length)} -- <file>\``;
+  }
+  return '';
+}
+
+// エージェント（Claude Code 等）に貼り付けて、各ファイルの変更要約を API で登録してもらうための依頼文
+export function buildSummaryRequest(scope: string, files: string[], origin: string): string {
+  const example = JSON.stringify({
+    scope,
+    author: 'Claude',
+    summaries: [{ file: '<path>', body: '追加: …\n変更: …' }],
+  });
+  return [
+    'diff-reviewer に表示している差分について、各ファイルの変更内容を要約して登録してください。',
+    '',
+    `scope: \`${scope}\``,
+    `差分の確認方法: ${diffCommandHint(scope)}`,
+    '',
+    '要約の方針:',
+    '- 関数名や変数名の列挙ではなく、「何の機能・振る舞いが追加・変更・削除されたか」を、利用者やコードの動作の観点で書く',
+    '- ファイルごとに 1〜4 行の箇条書き。各行は「追加:」「変更:」「削除:」「移動:」のいずれかで始める',
+    '- diff から判断できないことは推測で書かない',
+    '',
+    `対象ファイル（${files.length} 件）:`,
+    ...files.map((f) => `- ${f}`),
+    '',
+    '登録方法（1 回の PUT に複数ファイルをまとめてよい。author は任意、既定は "agent"）:',
+    `curl -s -X PUT ${origin}/api/summaries -H 'Content-Type: application/json' -d '${example}'`,
+    '',
+    '登録すると diff-reviewer の画面にリロード無しで反映されます。',
+    '',
+  ].join('\n');
+}
+
 // クライアント座標を SVG のユーザー座標へ変換する
 function toUserPoint(svg: SVGSVGElement, clientX: number, clientY: number) {
   const ctm = svg.getScreenCTM();
@@ -231,8 +277,19 @@ function toUserPoint(svg: SVGSVGElement, clientX: number, clientY: number) {
   return { x: p.x, y: p.y };
 }
 
-export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenFile }: Props) {
+export function DependencyGraph({
+  targetRef,
+  scope,
+  files,
+  onSelectChangedFile,
+  onOpenFile,
+}: Props) {
   const [result, setResult] = useState<DepsResult | null>(null);
+  // エージェントが登録した変更要約（ファイルパス → 要約）
+  const summaries = useSummaries(scope);
+  const [requestCopied, setRequestCopied] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const [error, setError] = useState<string | null>(null);
   const [showRelated, setShowRelated] = useState(true);
   const [hovered, setHovered] = useState<string | null>(null);
@@ -422,6 +479,23 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
     .map((u) => `${u.from}: ${u.specifier}`)
     .join('\n');
 
+  // 要約の依頼対象: 要約が無い、または diff が変わって古くなったファイル。すべて揃っていれば全件を再依頼する
+  const changedPaths = files.map((f) => f.name);
+  const needSummary = changedPaths.filter((p) => {
+    const s = summaries.get(p);
+    return !s || s.stale;
+  });
+  const requestTargets = needSummary.length > 0 ? needSummary : changedPaths;
+  const freshCount = changedPaths.length - needSummary.length;
+  const copySummaryRequest = async () => {
+    await navigator.clipboard.writeText(
+      buildSummaryRequest(scope, requestTargets, window.location.origin),
+    );
+    setRequestCopied(true);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setRequestCopied(false), 1500);
+  };
+
   return (
     <div className={`dep-panel${maximized ? ' dep-panel-maximized' : ''}`}>
       <div className="dep-toolbar">
@@ -445,6 +519,18 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
           />
           関連ファイルを表示
         </label>
+        <button
+          className="btn btn-small dep-request-btn"
+          onClick={copySummaryRequest}
+          disabled={changedPaths.length === 0}
+          title={
+            'エージェント（Claude Code 等）に貼り付ける依頼文をコピーします。' +
+            '登録された要約は各ノードの概要に表示されます。' +
+            `現在 ${freshCount} / ${changedPaths.length} 件が登録済み`
+          }
+        >
+          {requestCopied ? 'コピーしました' : `要約を依頼（${requestTargets.length} 件）`}
+        </button>
         <ul className="dep-legend">
           {LEGEND_KINDS.map((kind) => (
             <li key={kind} className={`dep-kind-${kind}`}>
@@ -608,13 +694,19 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
               <NodeDetail
                 node={detailNode}
                 changed={changed.get(detailNode.id) ?? null}
+                summary={summaries.get(detailNode.id) ?? null}
                 layout={layout}
                 onSelect={setSelected}
                 onJump={jumpToNode}
                 canOpenFile={onOpenFile !== undefined}
               />
             ) : (
-              <GraphOverview layout={layout} changed={changed} onSelect={setSelected} />
+              <GraphOverview
+                layout={layout}
+                changed={changed}
+                summaries={summaries}
+                onSelect={setSelected}
+              />
             )}
           </aside>
         )}
@@ -628,6 +720,7 @@ export function DependencyGraph({ targetRef, files, onSelectChangedFile, onOpenF
 function NodeDetail({
   node,
   changed,
+  summary,
   layout,
   onSelect,
   onJump,
@@ -635,6 +728,7 @@ function NodeDetail({
 }: {
   node: LayoutNode;
   changed: ChangedFile | null;
+  summary: SummaryItem | null;
   layout: GraphLayout;
   onSelect: (id: string) => void;
   onJump: (node: LayoutNode) => void;
@@ -686,14 +780,25 @@ function NodeDetail({
       {changed && (
         <>
           <h4>要約</h4>
-          <div className="dep-detail-headline">{changed.summary.headline}</div>
-          {changed.summary.items.length > 0 && (
-            <ul className="dep-detail-items">
-              {changed.summary.items.map((item) => (
-                <li key={item.label}>{formatItem(item)}</li>
-              ))}
-            </ul>
+          {summary ? (
+            <AgentSummary summary={summary} />
+          ) : (
+            <div className="muted">
+              未登録です。ツールバーの「要約を依頼」で依頼文をコピーし、エージェントに登録してもらえます
+            </div>
           )}
+          {/* ルールベースの抽出結果。エージェントの要約があるときは折りたたむ */}
+          <details className="dep-detail-auto" open={!summary}>
+            <summary>変更要素（自動抽出）</summary>
+            <div className="dep-detail-headline">{changed.summary.headline}</div>
+            {changed.summary.items.length > 0 && (
+              <ul className="dep-detail-items">
+                {changed.summary.items.map((item) => (
+                  <li key={item.label}>{formatItem(item)}</li>
+                ))}
+              </ul>
+            )}
+          </details>
         </>
       )}
       {hunks.length > 0 && (
@@ -731,6 +836,24 @@ function NodeDetail({
       )}
       <NodeList title="import 先" nodes={imports} onSelect={onSelect} />
       <NodeList title="import 元" nodes={importedBy} onSelect={onSelect} />
+    </div>
+  );
+}
+
+// エージェントが登録した要約。登録後に diff が変わっていれば注意を添える
+function AgentSummary({ summary }: { summary: SummaryItem }) {
+  return (
+    <div className="dep-summary">
+      <div className="dep-summary-meta">
+        <span className="badge badge-author">{summary.author}</span>
+        {summary.stale && (
+          <span className="badge badge-stale" title="登録後に diff が変わっています">
+            diff 更新あり
+          </span>
+        )}
+        <span className="muted">{new Date(summary.updatedAt).toLocaleString('ja-JP')}</span>
+      </div>
+      <div className="dep-summary-body">{summary.body}</div>
     </div>
   );
 }
@@ -774,13 +897,16 @@ function NodeList({
 function GraphOverview({
   layout,
   changed,
+  summaries,
   onSelect,
 }: {
   layout: GraphLayout;
   changed: Map<string, ChangedFile>;
+  summaries: Map<string, SummaryItem>;
   onSelect: (id: string) => void;
 }) {
   const changedNodes = layout.nodes.filter((n) => n.index !== null);
+  const summarized = changedNodes.filter((n) => summaries.has(n.id)).length;
   const kindCounts = LEGEND_KINDS.filter((k) => k !== 'related').map((kind) => ({
     kind,
     count: changedNodes.filter((n) => n.kind === kind).length,
@@ -796,7 +922,12 @@ function GraphOverview({
   return (
     <div className="dep-detail-body">
       <div className="muted">ノードにカーソルを合わせるかクリックすると、そのファイルの変更の概要を表示します</div>
-      <h4>変更ファイル</h4>
+      <h4>
+        変更ファイル{' '}
+        <span className="muted">
+          要約 {summarized} / {changedNodes.length} 件
+        </span>
+      </h4>
       <div className="dep-detail-stats">
         <span className="stat-add">+{totals.additions}</span>
         <span className="stat-del">−{totals.deletions}</span>
@@ -812,6 +943,7 @@ function GraphOverview({
       <ul className="dep-detail-list dep-detail-files">
         {changedNodes.map((n) => {
           const headline = changed.get(n.id)?.summary.headline;
+          const summary = summaries.get(n.id);
           return (
             <li key={n.id} className={`dep-kind-${n.kind}`}>
               <span className="dep-legend-swatch" />
@@ -831,10 +963,21 @@ function GraphOverview({
                     </span>
                   )}
                 </div>
-                {headline && (
-                  <div className="dep-detail-headline muted" title={headline}>
-                    {headline}
+                {summary ? (
+                  <div className="dep-summary-body dep-summary-inline">
+                    {summary.stale && (
+                      <span className="badge badge-stale" title="登録後に diff が変わっています">
+                        diff 更新あり
+                      </span>
+                    )}
+                    {summary.body}
                   </div>
+                ) : (
+                  headline && (
+                    <div className="dep-detail-headline muted" title={headline}>
+                      {headline}
+                    </div>
+                  )
                 )}
               </div>
             </li>

@@ -215,3 +215,26 @@ describe('summarizeFileChange (その他の形式)', () => {
     expect(summarizeFileChange(file)).toEqual({ headline: '+1 −0 行', items: [] });
   });
 });
+
+describe('buildSummaryRequest', () => {
+  it('scope・差分の確認方法・対象ファイル・登録用 curl を含む依頼文を作る', async () => {
+    const { buildSummaryRequest } = await import('./components/DependencyGraph');
+    const text = buildSummaryRequest(
+      'compare:main...feature',
+      ['src/a.ts', 'src/b.ts'],
+      'http://localhost:8080',
+    );
+    expect(text).toContain('scope: `compare:main...feature`');
+    expect(text).toContain('git diff main...feature -- <file>');
+    expect(text).toContain('対象ファイル（2 件）:\n- src/a.ts\n- src/b.ts');
+    expect(text).toContain("curl -s -X PUT http://localhost:8080/api/summaries");
+    expect(text).toContain('"scope":"compare:main...feature"');
+    expect(text).toContain('「追加:」「変更:」「削除:」「移動:」');
+  });
+
+  it('作業ツリーとコミットでは差分の確認方法が変わる', async () => {
+    const { buildSummaryRequest } = await import('./components/DependencyGraph');
+    expect(buildSummaryRequest('working', ['a'], 'http://x')).toContain('git diff HEAD -- <file>');
+    expect(buildSummaryRequest('commit:abc123', ['a'], 'http://x')).toContain('git show abc123 -- <file>');
+  });
+});

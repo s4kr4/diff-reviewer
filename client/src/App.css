@@ -743,6 +743,53 @@ button {
   min-width: 0;
 }
 
+/* エージェントが登録した要約 */
+.dep-summary-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.dep-summary-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dep-summary-inline {
+  font-size: 11.5px;
+  color: var(--fg);
+}
+
+.dep-summary-inline .badge {
+  margin-right: 4px;
+}
+
+.badge-stale {
+  background: var(--attention-subtle);
+  color: var(--attention-fg);
+}
+
+.dep-request-btn {
+  margin-left: 0;
+}
+
+/* ルールベースの抽出結果（折りたたみ） */
+.dep-detail-auto {
+  margin-top: 8px;
+}
+
+.dep-detail-auto summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+  font-size: 12px;
+  user-select: none;
+}
+
+.dep-detail-auto .dep-detail-headline {
+  margin-top: 4px;
+}
+
 /* 要約（箇条書き） */
 .dep-detail-items {
   margin: 4px 0 0;

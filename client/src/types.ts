@@ -57,3 +57,16 @@ export interface DepsResult {
   // 相対パスやエイリアスとして解決を試みたが見つからなかった import
   unresolved: { from: string; specifier: string }[];
 }
+
+// エージェントが登録したファイルごとの変更要約（GET /api/summaries）
+export interface SummaryItem {
+  scope: string;
+  file: string;
+  body: string;
+  author: string;
+  patchHash: string | null;
+  createdAt: string;
+  updatedAt: string;
+  // 登録後に diff が変わった（要約が古い可能性がある）
+  stale: boolean;
+}

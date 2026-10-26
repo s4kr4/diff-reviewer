@@ -17,6 +17,12 @@ import {
 } from './git.js';
 import { CommentStore } from './comments.js';
 import { analyzeDependencies, createGitDepsSource } from './deps.js';
+import {
+  DEFAULT_SUMMARY_AUTHOR,
+  SummaryStore,
+  markStale,
+  scopePatchHashes,
+} from './summaries.js';
 import { openInBrowser } from './browser.js';
 
 const usage = 'usage: pnpm start [repo-path] [--port <port>] [--base <ref>] [--open]';
@@ -74,6 +80,7 @@ if (defaultBase !== null) {
 }
 
 const comments = new CommentStore(path.join(gitDir, 'diff-reviewer-comments.json'));
+const summaries = new SummaryStore(path.join(gitDir, 'diff-reviewer-summaries.json'));
 
 const app = express();
 // /api/deps はファイル一覧を JSON ボディで受けるため、既定の 100kb より余裕を持たせる
@@ -180,23 +187,98 @@ app.post(
   }),
 );
 
-// コメントの変更通知（Server-Sent Events）。変更のたびに data イベントを送り、
+// 変更通知（Server-Sent Events）。変更のたびに data イベントを送り、
 // クライアントは受信時に一覧を再取得する（差分は送らない）
-app.get('/api/comments/events', (req, res) => {
-  res.set({
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    Connection: 'keep-alive',
-  });
-  res.flushHeaders();
-  const unsubscribe = comments.subscribe(() => res.write('data: change\n\n'));
-  // 無通信による接続切断を防ぐ keep-alive（コメント行はクライアントに届かない）
-  const ping = setInterval(() => res.write(': ping\n\n'), 30_000);
-  req.on('close', () => {
-    clearInterval(ping);
-    unsubscribe();
-  });
-});
+function changeEvents(subscribe: (listener: () => void) => () => void): express.RequestHandler {
+  return (req, res) => {
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.flushHeaders();
+    const unsubscribe = subscribe(() => res.write('data: change\n\n'));
+    // 無通信による接続切断を防ぐ keep-alive（コメント行はクライアントに届かない）
+    const ping = setInterval(() => res.write(': ping\n\n'), 30_000);
+    req.on('close', () => {
+      clearInterval(ping);
+      unsubscribe();
+    });
+  };
+}
+
+app.get('/api/comments/events', changeEvents((listener) => comments.subscribe(listener)));
+app.get('/api/summaries/events', changeEvents((listener) => summaries.subscribe(listener)));
+
+// ファイルごとの変更要約。エージェントが登録し、UI の依存関係グラフに表示する。
+// 一覧には、登録後に diff が変わったかどうか（stale）を付けて返す
+app.get(
+  '/api/summaries',
+  wrap(async (req, res) => {
+    const scope = req.query.scope ? String(req.query.scope) : undefined;
+    const items = summaries.list(scope);
+    const hashesByScope = new Map<string, Map<string, string>>();
+    for (const s of new Set(items.map((item) => item.scope))) {
+      try {
+        hashesByScope.set(s, await scopePatchHashes(repo, s));
+      } catch {
+        // 解決できない scope（削除されたブランチ等）は stale 判定を省く
+      }
+    }
+    res.json({ summaries: markStale(items, hashesByScope) });
+  }),
+);
+
+// 登録・上書き。同じ scope + file は置き換える
+app.put(
+  '/api/summaries',
+  wrap(async (req, res) => {
+    const { scope, author, summaries: entries } = req.body ?? {};
+    if (typeof scope !== 'string' || !scope || !Array.isArray(entries) || entries.length === 0) {
+      res.status(400).json({ error: 'scope, summaries（1 件以上）は必須です' });
+      return;
+    }
+    for (const entry of entries) {
+      if (
+        typeof entry?.file !== 'string' ||
+        typeof entry?.body !== 'string' ||
+        !entry.body.trim()
+      ) {
+        res.status(400).json({ error: 'summaries の各要素には file と body（空でない文字列）が必要です' });
+        return;
+      }
+      assertSafePath(entry.file);
+    }
+    // scope を検証しつつ、登録時点の diff のハッシュを控える
+    const hashes = await scopePatchHashes(repo, scope);
+    const saved = summaries.upsert(
+      scope,
+      entries.map((entry: { file: string; body: string }) => ({
+        file: entry.file,
+        body: entry.body.trim(),
+        patchHash: hashes.get(entry.file) ?? null,
+      })),
+      parseAuthor(author) ?? DEFAULT_SUMMARY_AUTHOR,
+    );
+    res.json({ summaries: saved });
+  }),
+);
+
+// 削除。file を省略すると scope 全体
+app.delete(
+  '/api/summaries',
+  wrap(async (req, res) => {
+    const scope = String(req.query.scope || '');
+    if (!scope) {
+      res.status(400).json({ error: 'scope は必須です' });
+      return;
+    }
+    const file = req.query.file ? String(req.query.file) : undefined;
+    if (file) assertSafePath(file);
+    summaries.remove(scope, file);
+    res.json({ ok: true });
+  }),
+);
 
 app.get(
   '/api/comments',
