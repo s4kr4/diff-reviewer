@@ -5,6 +5,12 @@ import type { FileDiffMetadata } from '@pierre/diffs';
 import { api } from '../api';
 import type { DepsResult, SummaryItem } from '../types';
 import { formatItem, summarizeFileChange, type ChangeSummary } from '../changeSummary';
+import {
+  DEFAULT_RELATED_SCOPE,
+  RELATED_SCOPE_OPTIONS,
+  selectVisibleRelated,
+  type RelatedScope,
+} from '../depsFilter';
 import { useSummaries } from '../useSummaries';
 import { countChanges } from './DiffFileCard';
 
@@ -96,7 +102,15 @@ interface GraphLayout {
   width: number;
   height: number;
   changedCount: number;
+  // 表示中の関連ファイル数と、絞り込む前の（サーバーが返した）関連ファイル数
   relatedCount: number;
+  relatedTotal: number;
+}
+
+// 絞り込みでグラフから隠れている隣接ファイル
+interface HiddenNeighbor {
+  path: string;
+  exists: boolean;
 }
 
 interface ViewBox {
@@ -161,9 +175,16 @@ function edgePath(points: { x: number; y: number }[]): string {
 function buildLayout(
   result: DepsResult,
   changed: Map<string, ChangedFile>,
-  showRelated: boolean,
+  relatedScope: RelatedScope,
 ): GraphLayout {
-  const visible = result.nodes.filter((n) => showRelated || changed.has(n.path));
+  // 変更ファイルは常に表示し、関連ファイルは変更ファイルとのディレクトリの近さで絞り込む
+  const shownRelated = selectVisibleRelated(
+    result.nodes.map((n) => n.path),
+    result.edges,
+    new Set(changed.keys()),
+    relatedScope,
+  );
+  const visible = result.nodes.filter((n) => changed.has(n.path) || shownRelated.has(n.path));
   const ids = new Set(visible.map((n) => n.path));
   const edges = result.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
 
@@ -223,6 +244,7 @@ function buildLayout(
     height: Math.max(height, 1),
     changedCount,
     relatedCount: nodes.length - changedCount,
+    relatedTotal: result.nodes.filter((n) => !changed.has(n.path)).length,
   };
 }
 
@@ -248,7 +270,7 @@ export function DependencyGraph({
   const copyTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const [error, setError] = useState<string | null>(null);
-  const [showRelated, setShowRelated] = useState(true);
+  const [relatedScope, setRelatedScope] = useState<RelatedScope>(DEFAULT_RELATED_SCOPE);
   const [hovered, setHovered] = useState<string | null>(null);
   // クリックで固定した概要パネルの対象ノード
   const [selected, setSelected] = useState<string | null>(null);
@@ -294,8 +316,8 @@ export function DependencyGraph({
   }, [targetRef, paths]);
 
   const layout = useMemo(
-    () => (result && result.edges.length > 0 ? buildLayout(result, changed, showRelated) : null),
-    [result, changed, showRelated],
+    () => (result && result.edges.length > 0 ? buildLayout(result, changed, relatedScope) : null),
+    [result, changed, relatedScope],
   );
 
   // --- 表示領域のサイズとズーム・パン（viewBox の操作） ---
@@ -467,8 +489,17 @@ export function DependencyGraph({
     <div className={`dep-panel${maximized ? ' dep-panel-maximized' : ''}`}>
       <div className="dep-toolbar">
         {layout && (
-          <span className="dep-counts">
-            変更ファイル {layout.changedCount} · 関連ファイル {layout.relatedCount} · 辺{' '}
+          <span
+            className="dep-counts"
+            title={
+              layout.relatedCount < layout.relatedTotal
+                ? `範囲外の関連ファイル ${layout.relatedTotal - layout.relatedCount} 件を非表示`
+                : undefined
+            }
+          >
+            変更ファイル {layout.changedCount} · 関連ファイル {layout.relatedCount}
+            {/* 絞り込みで隠れているものがあるときだけ「表示中 / 全体」にする */}
+            {layout.relatedCount < layout.relatedTotal && ` / ${layout.relatedTotal}`} · 辺{' '}
             {layout.edges.length}
           </span>
         )}
@@ -478,13 +509,18 @@ export function DependencyGraph({
             未解決の import {result.unresolved.length}
           </span>
         )}
-        <label className="wrap-toggle">
-          <input
-            type="checkbox"
-            checked={showRelated}
-            onChange={(e) => setShowRelated(e.target.checked)}
-          />
-          関連ファイルを表示
+        <label className="dep-scope" title="変更ファイルとのディレクトリの近さで関連ファイルを絞り込みます">
+          関連ファイル
+          <select
+            value={relatedScope}
+            onChange={(e) => setRelatedScope(e.target.value as RelatedScope)}
+          >
+            {RELATED_SCOPE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
         </label>
         <button
           className="btn btn-small dep-request-btn"
@@ -659,17 +695,18 @@ export function DependencyGraph({
             </svg>
           )}
         </div>
-        {layout && (
+        {layout && result && (
           <aside className="dep-detail">
             {detailNode ? (
               <NodeDetail
                 node={detailNode}
                 changed={changed.get(detailNode.id) ?? null}
                 summary={summaries.get(detailNode.id) ?? null}
+                result={result}
                 layout={layout}
                 onSelect={setSelected}
                 onJump={jumpToNode}
-                canOpenFile={onOpenFile !== undefined}
+                onOpenFile={onOpenFile}
               />
             ) : (
               <GraphOverview
@@ -692,22 +729,38 @@ function NodeDetail({
   node,
   changed,
   summary,
+  result,
   layout,
   onSelect,
   onJump,
-  canOpenFile,
+  onOpenFile,
 }: {
   node: LayoutNode;
   changed: ChangedFile | null;
   summary: SummaryItem | null;
+  result: DepsResult;
   layout: GraphLayout;
   onSelect: (id: string) => void;
   onJump: (node: LayoutNode) => void;
-  canOpenFile: boolean;
+  onOpenFile?: (path: string) => void;
 }) {
   const nodeById = new Map(layout.nodes.map((n) => [n.id, n]));
-  const imports = layout.edges.filter((e) => e.from === node.id).map((e) => nodeById.get(e.to));
-  const importedBy = layout.edges.filter((e) => e.to === node.id).map((e) => nodeById.get(e.from));
+  const existsByPath = new Map(result.nodes.map((n) => [n.path, n.exists]));
+  // 隣接ファイルは表示中の辺ではなくサーバーの結果全体から拾い、
+  // 絞り込みでグラフから隠れているものも「範囲外」として示せるようにする
+  const neighbors = (paths: string[]) => {
+    const shown: LayoutNode[] = [];
+    const hidden: HiddenNeighbor[] = [];
+    for (const p of paths) {
+      const n = nodeById.get(p);
+      if (n) shown.push(n);
+      else hidden.push({ path: p, exists: existsByPath.get(p) ?? false });
+    }
+    return { shown, hidden };
+  };
+  const imports = neighbors(result.edges.filter((e) => e.from === node.id).map((e) => e.to));
+  const importedBy = neighbors(result.edges.filter((e) => e.to === node.id).map((e) => e.from));
+  const canOpenFile = onOpenFile !== undefined;
   const file = changed?.file ?? null;
   const badge = file ? (TYPE_BADGE[file.type] ?? TYPE_BADGE.change) : null;
   const stats = file ? countChanges(file) : null;
@@ -805,8 +858,8 @@ function NodeDetail({
           )}
         </>
       )}
-      <NodeList title="import 先" nodes={imports} onSelect={onSelect} />
-      <NodeList title="import 元" nodes={importedBy} onSelect={onSelect} />
+      <NodeList title="import 先" {...imports} onSelect={onSelect} onOpenFile={onOpenFile} />
+      <NodeList title="import 元" {...importedBy} onSelect={onSelect} onOpenFile={onOpenFile} />
     </div>
   );
 }
@@ -829,27 +882,31 @@ function AgentSummary({ summary }: { summary: SummaryItem }) {
   );
 }
 
-// グラフ内の隣接ノードの一覧。クリックでそのノードの概要に切り替える
+// 隣接ファイルの一覧。グラフ内のノードはクリックでその概要に切り替え、
+// 絞り込みで隠れているものは「範囲外」にたたんで列挙する（ノードが無いので概要には切り替えられない）
 function NodeList({
   title,
-  nodes,
+  shown,
+  hidden,
   onSelect,
+  onOpenFile,
 }: {
   title: string;
-  nodes: (LayoutNode | undefined)[];
+  shown: LayoutNode[];
+  hidden: HiddenNeighbor[];
   onSelect: (id: string) => void;
+  onOpenFile?: (path: string) => void;
 }) {
-  const items = nodes.filter((n): n is LayoutNode => n !== undefined);
   return (
     <>
       <h4>
-        {title} <span className="muted">{items.length}</span>
+        {title} <span className="muted">{shown.length}</span>
       </h4>
-      {items.length === 0 ? (
+      {shown.length === 0 ? (
         <div className="muted">なし（グラフ内）</div>
       ) : (
         <ul className="dep-detail-list">
-          {items.map((n) => (
+          {shown.map((n) => (
             <li key={n.id} className={`dep-kind-${n.kind}`}>
               <span className="dep-legend-swatch" />
               <button className="link-btn dep-detail-link" onClick={() => onSelect(n.id)} title={n.id}>
@@ -859,6 +916,35 @@ function NodeList({
             </li>
           ))}
         </ul>
+      )}
+      {hidden.length > 0 && (
+        <details className="dep-detail-hidden">
+          <summary>範囲外 {hidden.length} 件</summary>
+          <ul className="dep-detail-list">
+            {hidden.map((h) => {
+              const { base, dir } = splitPath(h.path);
+              return (
+                <li key={h.path} className="dep-kind-related">
+                  <span className="dep-legend-swatch" />
+                  {h.exists && onOpenFile ? (
+                    <button
+                      className="link-btn dep-detail-link"
+                      onClick={() => onOpenFile(h.path)}
+                      title={`${h.path}（ファイルを開く）`}
+                    >
+                      {base}
+                    </button>
+                  ) : (
+                    <span className="dep-detail-link" title={h.path}>
+                      {base}
+                    </span>
+                  )}
+                  {dir && <span className="muted dep-detail-dir">{shortenDir(dir)}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
     </>
   );

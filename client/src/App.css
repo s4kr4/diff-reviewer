@@ -774,6 +774,37 @@ button {
   margin-left: 0;
 }
 
+/* ツールバーの関連ファイルの表示範囲 */
+.dep-scope {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dep-scope select {
+  font: inherit;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* 絞り込みで隠れている隣接ファイル（折りたたみ） */
+.dep-detail-hidden {
+  margin-top: 4px;
+}
+
+.dep-detail-hidden summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+  user-select: none;
+}
+
+.dep-detail-hidden .dep-detail-list {
+  margin-top: 2px;
+}
+
 /* ルールベースの抽出結果（折りたたみ） */
 .dep-detail-auto {
   margin-top: 8px;
