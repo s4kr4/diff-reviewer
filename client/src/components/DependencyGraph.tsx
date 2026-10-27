@@ -12,6 +12,7 @@ import {
   type RelatedScope,
 } from '../depsFilter';
 import { useSummaries } from '../useSummaries';
+import { ZOOM_STEP, wheelZoomFactor } from '../wheelZoom';
 import { countChanges } from './DiffFileCard';
 
 // サーバー側の上限（MAX_DEPS_FILES）と合わせる
@@ -23,7 +24,6 @@ const MAX_DIR_CHARS = 36;
 const MAX_FIT_SCALE = 1.25;
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 4;
-const ZOOM_STEP = 1.25;
 // 概要パネルに列挙する変更箇所（ハンク）の上限
 const MAX_DETAIL_HUNKS = 12;
 
@@ -376,16 +376,21 @@ export function DependencyGraph({
     [fitBox, size.width],
   );
 
-  // ホイールズームは Ctrl / ⌘ 押下時のみ（通常のページスクロールを奪わない）。
+  // SVG 上のホイールは修飾キーの有無にかかわらずカーソル位置を中心にしたズームにする
+  // （グラフ上ではページをスクロールさせない）。macOS のトラックパッドのピンチは ctrlKey 付きの
+  // wheel として届くので同じ経路で扱い、デバイスごとの deltaY の違いは wheelZoomFactor で吸収する。
   // preventDefault が必要なため React の onWheel（passive）ではなく直接登録する
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      // cancelable でないイベントは、ブラウザが既に別の要素のスクロール（ページスクロール）として
+      // 処理を確定したもの。グラフの外で回し始めてページが動き、グラフがカーソルの下に入ってきた
+      // ときに届くので、ズームせずスクロールを続けさせる（手を止めて回し直せば新しい操作としてズームになる）
+      if (!e.cancelable) return;
       e.preventDefault();
       const center = toUserPoint(svg, e.clientX, e.clientY);
-      if (center) zoomBy(Math.exp(-e.deltaY * 0.01), center);
+      if (center) zoomBy(wheelZoomFactor(e), center);
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
@@ -550,7 +555,7 @@ export function DependencyGraph({
             削除ファイルへの参照
           </li>
         </ul>
-        <span className="hint">背景ドラッグで移動、Ctrl / ⌘ + ホイールでズーム</span>
+        <span className="hint">背景ドラッグで移動、ホイールでズーム</span>
         <div className="view-toggle dep-zoom">
           <button onClick={() => zoomBy(ZOOM_STEP)} title="拡大" disabled={!layout}>
             ＋
