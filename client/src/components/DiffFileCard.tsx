@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { FileDiff } from '@pierre/diffs/react';
 import type {
   DiffLineAnnotation,
@@ -8,12 +8,22 @@ import type {
   OnDiffLineClickProps,
 } from '@pierre/diffs';
 import { api } from '../api';
+import {
+  annotationSlotsKey,
+  annotationsFromSlotsKey,
+  type AnnotationMeta,
+} from '../commentAnnotations';
 import { hashString } from '../contentHash';
 import { countThreads } from '../threads';
 import { useResolvedTheme } from '../useTheme';
 import type { CommentActions } from '../useComments';
 import { CommentWidget } from './CommentWidget';
 import { CopyButton } from './CopyButton';
+import {
+  RebuildScrollGuard,
+  useRestoreScrollAfterRebuild,
+  type ScrollSnapshot,
+} from './RebuildScrollGuard';
 
 export type DiffViewType = 'unified' | 'split';
 
@@ -35,12 +45,6 @@ interface Props {
   onOpenFile?: (path: string, line?: number) => void;
   anchorId: string;
   fileRefs?: FileRefs;
-}
-
-// annotation の metadata に載せる、コメント位置の識別子
-interface AnnotationMeta {
-  side: 'old' | 'new';
-  line: number;
 }
 
 export function displayPath(file: FileDiffMetadata): string {
@@ -84,10 +88,6 @@ const TYPE_LABEL: Record<string, { label: string; className: string }> = {
   'rename-changed': { label: '移動+変更', className: 'badge-rename' },
 };
 
-function toPierreSide(side: 'old' | 'new'): 'deletions' | 'additions' {
-  return side === 'old' ? 'deletions' : 'additions';
-}
-
 export function DiffFileCard({
   file,
   viewType,
@@ -103,25 +103,25 @@ export function DiffFileCard({
   const [formTarget, setFormTarget] = useState<AnnotationMeta | null>(null);
 
   const filePath = commentPath(file);
-  const fileComments = commentActions.comments.filter((c) => c.file === filePath);
+  const { comments } = commentActions;
+  const fileComments = useMemo(
+    () => comments.filter((c) => c.file === filePath),
+    [comments, filePath],
+  );
 
-  const annotations = useMemo(() => {
-    const result: DiffLineAnnotation<AnnotationMeta>[] = [];
-    const seen = new Set<string>();
-    const push = (side: 'old' | 'new', line: number) => {
-      const key = `${side}:${line}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      result.push({
-        side: toPierreSide(side),
-        lineNumber: line,
-        metadata: { side, line },
-      });
-    };
-    for (const c of fileComments) push(c.side, c.line);
-    if (formTarget) push(formTarget.side, formTarget.line);
-    return result;
-  }, [fileComments, formTarget]);
+  // @pierre/diffs は lineAnnotations の参照が変わると diff 全体の DOM を作り直す。
+  // 枠（side と行の組）の集合が変わったときだけ配列を作り直し、返信・編集・削除や
+  // コメントの再取得では同じ参照を渡す。枠の中身は renderAnnotation 経由で React が描き直す
+  const slotsKey = annotationSlotsKey(fileComments, formTarget);
+  const annotations = useMemo(() => annotationsFromSlotsKey(slotsKey), [slotsKey]);
+
+  // 枠の集合が変わると再構築は避けられないので、その前後でスクロール位置を守る
+  const cardRef = useRef<HTMLElement>(null);
+  const scrollSnapshotRef = useRef<ScrollSnapshot | null>(null);
+  useRestoreScrollAfterRebuild(annotations, cardRef, scrollSnapshotRef);
+
+  // 送信中の枠。フォームは送信が終わるまで開いたままなので、二重送信を防ぐ
+  const submittingRef = useRef<string | null>(null);
 
   const renderAnnotation = useCallback(
     (annotation: DiffLineAnnotation<AnnotationMeta>) => {
@@ -136,8 +136,23 @@ export function DiffFileCard({
           comments={matched}
           formOpen={formOpen}
           onSubmit={(body) => {
-            commentActions.add({ file: filePath, side: meta.side, line: meta.line, body });
-            setFormTarget(null);
+            const slot = `${meta.side}:${meta.line}`;
+            if (submittingRef.current === slot) return;
+            submittingRef.current = slot;
+            // 追加が終わってからフォームを閉じる。先に閉じると、枠が消える再構築と
+            // コメントが現れる再構築の 2 回が走る。失敗したときは入力を残すため閉じない
+            commentActions
+              .add({ file: filePath, side: meta.side, line: meta.line, body })
+              .then(() => {
+                // 送信中に別の行のフォームへ移っていた場合は、そちらを閉じない
+                setFormTarget((prev) =>
+                  prev && prev.side === meta.side && prev.line === meta.line ? null : prev,
+                );
+              })
+              .catch(console.error)
+              .finally(() => {
+                if (submittingRef.current === slot) submittingRef.current = null;
+              });
           }}
           onReply={(parentId, body) => commentActions.reply(parentId, body)}
           onUpdate={(id, body) => commentActions.update(id, body)}
@@ -203,7 +218,7 @@ export function DiffFileCard({
   const commentCount = countThreads(fileComments);
 
   return (
-    <section className="diff-card" id={anchorId}>
+    <section className="diff-card" id={anchorId} ref={cardRef}>
       <header className="diff-card-header">
         <button
           className="collapse-btn"
@@ -244,12 +259,19 @@ export function DiffFileCard({
           </div>
         )
       ) : file.hunks.length > 0 ? (
-        <FileDiff<AnnotationMeta>
-          fileDiff={file}
-          options={options}
-          lineAnnotations={annotations}
-          renderAnnotation={renderAnnotation}
-        />
+        <>
+          <RebuildScrollGuard
+            trigger={annotations}
+            cardRef={cardRef}
+            snapshotRef={scrollSnapshotRef}
+          />
+          <FileDiff<AnnotationMeta>
+            fileDiff={file}
+            options={options}
+            lineAnnotations={annotations}
+            renderAnnotation={renderAnnotation}
+          />
+        </>
       ) : (
         <div className="diff-empty">差分を表示できません（バイナリファイル等）</div>
       )}
