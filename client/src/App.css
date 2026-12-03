@@ -175,6 +175,14 @@ button {
   overflow: auto;
 }
 
+/* Virtualizer は画面外の行を DOM から外し、そのずれを自前でスクロール位置に反映する。
+   ブラウザのスクロールアンカリングも同時に働くと、WebKit では補正が重なって位置が飛ぶ
+   （ファイル一覧のリンクから移動した直後など）。Virtualizer の補正だけに任せる */
+.scroll-root,
+.commit-detail {
+  overflow-anchor: none;
+}
+
 .view-header {
   display: flex;
   align-items: center;
